@@ -7,7 +7,7 @@ module Vatio
     # buttons, and the object `send_message` expects as `template:`.
     #
     #   shipped = Vatio::Server.templates.find { |t| t.name == "order_shipped" }
-    #   Vatio::Server.send_message(to: phone, brief: brief, template: shipped.with_params("Ana", "#1042"))
+    #   Vatio::Server.send_message(to: phone, template: shipped.with_params("Ana", "#1042"))
     #
     # A URL button whose link ends in {{1}} takes its value by position:
     #

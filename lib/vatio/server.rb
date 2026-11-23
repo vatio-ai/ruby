@@ -32,11 +32,13 @@ module Vatio
   #     c.workspace  = "acme"          # defaults to Vatio::Identity's audience
   #   end
   #
-  #   Vatio::Server.send_message(
+  #   Vatio::Server.publish_event(
   #     to: "+56912345678",
-  #     brief: "Order #1042 shipped today with Starken, tracking 99812.",
-  #     external_ref: "order-1042-shipped"
+  #     event: "Order #1042 shipped today with Starken, tracking 99812.",
+  #     key: "order-1042-shipped", required: true
   #   )
+  #
+  #   Vatio::Server.send_message(to: "+56912345678", template: shipped.with_params("Ana", "#1042"))
   module Server
     # Long enough for the person to answer tomorrow and still be signed in
     # when they do -- the token is what lets a private tool run on their
@@ -69,6 +71,7 @@ module Vatio
       end
 
       def send_message(**options) = client.send_message(**options)
+      def publish_event(**options) = client.publish_event(**options)
       def message_status(id) = client.message_status(id)
       def messages(**filters) = client.messages(**filters)
       def templates = client.templates

@@ -33,7 +33,6 @@ module Vatio
       #           webhook, or `instagram_comments`): a private reply, the one
       #           DM Instagram lets you send whoever wrote it, within 7 days.
       #           Needs no `to` or `channel`.
-      # brief:    what the agent should write about, and the facts to use.
       # text:     your own words, sent as is.
       # template: { name:, language:, params: [], buttons: [{ index:, params: [] }] },
       #           used only when the 24-hour window is closed -- send it too
@@ -42,7 +41,7 @@ module Vatio
       #           with Meta's own send components, for anything else a
       #           template takes (a header, named parameters, a coupon code).
       #           An authentication template takes `code:` instead of params,
-      #           with no brief or text, and is sent whatever the window.
+      #           with no text, and is sent whatever the window.
       #
       # idempotency_key defaults to external_ref. Same key, same request:
       # Vatio answers with the message the first one made and sends nothing
@@ -53,9 +52,15 @@ module Vatio
       # now + identity_ttl), so a private tool can run when they answer. The
       # exp has to cover how long they may take to: past it, they are
       # answered as a stranger. Or pass a token you signed as `identity:`.
-      def send_message(to: nil, channel: nil, comment_id: nil, brief: nil, text: nil, template: nil, external_ref: nil,
-                       idempotency_key: nil, subject: nil, claims: {}, identity_ttl: IDENTITY_TTL, identity: nil)
+      # Your own text or a template, sent as written: no agent in between. To
+      # have the agent write, publish_event.
+      def send_message(to: nil, channel: nil, comment_id: nil, text: nil, template: nil, external_ref: nil,
+                       idempotency_key: nil, subject: nil, claims: {}, identity_ttl: IDENTITY_TTL, identity: nil, brief: nil)
         raise ArgumentError, "vatio server: pass subject: or identity:, not both" if subject && identity
+        if brief
+          raise ArgumentError, "vatio server: send_message no longer takes brief:. To have the agent write, " \
+            "publish_event(to:, event:, required: true)."
+        end
 
         identity ||= identity_for(subject: subject, claims: claims, ttl: identity_ttl) if subject
         key = present(idempotency_key) || present(external_ref)
@@ -63,7 +68,6 @@ module Vatio
           to: to&.to_s,
           channel: channel&.to_s,
           comment_id: comment_id&.to_s,
-          brief: brief,
           text: text,
           template: template && normalize_template(template),
           external_ref: external_ref,
@@ -72,6 +76,19 @@ module Vatio
 
         response = request(:post, "messages", body: body, headers: key ? { "Idempotency-Key" => key } : {})
         Message.from(response.body, replayed: response.headers["idempotent-replayed"] == "true")
+      end
+
+      # Wakes the agent for one person: `event` is what happened, or what to
+      # tell them; at `at` (now when left out) the agent looks things up and
+      # writes, or nothing when there is nothing to say -- with `required`
+      # it always writes. `key` names it, so publishing it again moves or
+      # rewrites it while it waits. Returns the event as the API shows it.
+      def publish_event(to:, event:, at: nil, key: nil, required: false, template: nil, external_ref: nil)
+        body = {
+          to: to.to_s, event: event, at: at.respond_to?(:iso8601) ? at.iso8601 : at, key: key, required: required || nil,
+          template: template && normalize_template(template), external_ref: external_ref
+        }.compact
+        request(:post, "events", body: body).body
       end
 
       def message_status(id)

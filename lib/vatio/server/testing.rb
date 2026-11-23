@@ -34,7 +34,7 @@ module Vatio
       # A request to send, as the fake received it. `subject` and `claims`
       # are read back out of the identity token, unverified.
       Recorded = Struct.new(
-        :id, :to, :brief, :text, :template, :external_ref, :idempotency_key, :identity, :subject, :claims, :mode,
+        :id, :to, :text, :template, :external_ref, :idempotency_key, :identity, :subject, :claims, :mode,
         :channel, :comment_id,
         keyword_init: true
       )
@@ -44,7 +44,7 @@ module Vatio
       FAILURES = {
         "outside_window" => 422, "opted_out" => 409, "human_takeover" => 409, "handoff_pending" => 409,
         "template_required" => 422, "template_not_found" => 422, "template_not_approved" => 422,
-        "template_params" => 422, "content_required" => 422, "brief_too_long" => 422, "text_too_long" => 422,
+        "template_params" => 422, "content_required" => 422, "brief_removed" => 422, "text_too_long" => 422,
         "invalid_recipient" => 422, "not_a_test_phone" => 422, "identity_not_configured" => 422,
         "invalid_identity" => 422, "whatsapp_not_connected" => 409, "whatsapp_paused" => 409,
         "whatsapp_number_unhealthy" => 409,
@@ -118,6 +118,8 @@ module Vatio
         # Each message the fake created, oldest first. A replay of an
         # idempotency key creates none, as it would not on Vatio.
         def messages = faking? ? fake.messages : []
+        # The events published while faking, as the API answered them.
+        def events = faking? ? fake.events : []
 
         # Every request, reads included: [method, path, body].
         def requests = faking? ? fake.requests : []
@@ -198,7 +200,7 @@ module Vatio
       # answered from memory.
       class FakeTransport
         attr_accessor :fail_next
-        attr_reader :messages, :requests, :callbacks
+        attr_reader :messages, :events, :requests, :callbacks
 
         def initialize
           @lock = Mutex.new
@@ -208,6 +210,7 @@ module Vatio
         def reset!
           @lock.synchronize do
             @messages = []
+            @events = []
             @payloads = {}
             @by_key = {}
             @requests = []
@@ -240,6 +243,7 @@ module Vatio
 
           shown = method == "get" && path[%r{\Amessages/(\d+)\z}, 1]
           if method == "post" && path == "messages" then create(params, headers["Idempotency-Key"])
+          elsif method == "post" && path == "events" then publish(params)
           elsif method == "get" && path == "messages" then list(query)
           elsif method == "get" && path == "templates" then json(200, { templates: Testing.templates.map(&:to_h) })
           elsif method == "get" && path == "instagram/comments" then comments(query)
@@ -247,6 +251,20 @@ module Vatio
           elsif shown then refusal(404, "not_found", "Resource not found")
           else refusal(404, "not_found", "No such endpoint in Vatio::Server::Testing: #{method.upcase} #{path}")
           end
+        end
+
+        # An event, as the API answers it: scheduled for `at`, or now.
+        def publish(params)
+          return refusal(422, "event_required", "Send `event`.") if params["event"].to_s.strip.empty?
+          return refusal(422, "invalid_recipient", "to must be a phone number in international format.") if params["to"].to_s.gsub(/\D/, "").length < 8
+
+          id = (@next_id += 1)
+          event = { "id" => id, "status" => "scheduled", "source" => "api", "to" => "+#{params["to"].to_s.gsub(/\D/, "")}",
+                    "event" => params["event"], "at" => params["at"] || Time.now.utc.iso8601, "key" => params["key"],
+                    "required" => params["required"] == true, "template" => params["template"],
+                    "external_ref" => params["external_ref"], "created_at" => Time.now.utc.iso8601 }
+          @events << event.freeze
+          json(202, event)
         end
 
         def create(params, key)
@@ -279,12 +297,15 @@ module Vatio
           elsif to.gsub(/\D/, "").length < 8
             return refusal(422, "invalid_recipient", "to must be a phone number in international format.")
           end
-          if params["brief"].to_s.strip.empty? && params["text"].to_s.strip.empty?
-            return refusal(422, "content_required", "Send `text` or `brief`.")
+          if params["brief"]
+            return refusal(422, "brief_removed", "POST /messages sends your own text or a template. To have the agent write, POST /events.")
+          end
+          if params["text"].to_s.strip.empty? && params["template"].nil?
+            return refusal(422, "content_required", "Send `text` or a `template`.")
           end
 
-          mode = if comment || Testing.window_open? then params["text"] ? "text" : "agent"
-          elsif params["template"] then "template"
+          mode = if (comment || Testing.window_open?) && params["text"] then "text"
+          elsif params["template"] && !comment then "template"
           end
           unless mode
             return refusal(422, "outside_window", "The contact has not written in the last 24 hours.",
@@ -300,13 +321,13 @@ module Vatio
           payload = {
             id: id, status: "queued", mode: mode, channel: instagram ? "instagram" : "whatsapp", environment: "live",
             to: instagram ? to : "+#{to.gsub(/\D/, "")}", comment_id: comment && comment["id"].to_s, chat_id: id, external_ref: params["external_ref"], idempotency_key: key,
-            brief: params["brief"], text: text, template: template, content: nil, chat_message_id: nil,
+            text: text, template: template, content: nil, chat_message_id: nil,
             delivery: nil, error: nil, sent_at: nil, replied_at: nil, created_at: Time.now.utc.iso8601
           }
           @payloads[id] = JSON.parse(JSON.generate(payload))
           @by_key[key] = { id: id, params: params } if key
           @messages << Recorded.new(
-            id: id, to: params["to"], brief: params["brief"], text: params["text"], template: params["template"],
+            id: id, to: params["to"], text: params["text"], template: params["template"],
             external_ref: params["external_ref"], idempotency_key: key, identity: params["identity"],
             subject: claims["sub"], claims: claims.reject { |name, _| Identity::REGISTERED_CLAIMS.include?(name) },
             mode: mode, channel: instagram ? "instagram" : "whatsapp", comment_id: comment && comment["id"].to_s
@@ -392,7 +413,7 @@ if defined?(RSpec::Matchers)
   # expect(Vatio::Server::Testing).to have_sent_message(to: "+56912345678")
   #
   # Every attribute but `to` is compared as given, RSpec matchers included
-  # (`brief: a_string_including("1042")`); `to` is compared by its digits,
+  # (`text: a_string_including("1042")`); `to` is compared by its digits,
   # so "+56 9 1234 5678" matches "+56912345678".
   RSpec::Matchers.define :have_sent_message do |to: nil, **expected|
     supports_block_expectations

@@ -91,7 +91,7 @@ module Vatio
     # wrong number of params.
     TemplateError = Class.new(Error)
 
-    # Any other 422: an invalid number, no `brief` or `text`, an identity
+    # Any other 422: an invalid number, no `text` or `template`, an identity
     # that does not verify, a preview key writing to a number that is not a
     # test phone.
     InvalidRequest = Class.new(Error)

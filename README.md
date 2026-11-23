@@ -8,13 +8,14 @@ That is the property that makes it reasonable for a platform to be verifying
 identity at all — and it is also why everything dangerous about the arrangement
 sits on *your* side of the line. This gem is that side, done once.
 
-Building your app with Claude Code, Cursor or Codex? Start with
-`npx @vatio-ai/skills` and `/vatio-init` in its project. When the agent needs to
-know who your users are and your backend is Rails, your coding agent can set
-this gem up for it. See [vatio.ai](https://vatio.ai).
+The agent itself is built through the Vatio MCP, `https://vatio.ai/mcp` (in
+Claude Code, `claude mcp add --transport http vatio https://vatio.ai/mcp`, or
+`npx @vatio-ai/skills` in your project). When the agent needs to know who your
+users are and your backend is Rails, your coding agent can set this gem up for
+it. See <https://vatio.ai/docs/authentication>.
 
 ```ruby
-gem "vatio-sdk", "~> 0.7"
+gem "vatio-sdk", "~> 0.10"
 ```
 
 On [RubyGems](https://rubygems.org/gems/vatio-sdk) from 0.6.0. Until then it was
@@ -25,10 +26,17 @@ and installs this, so switch when you next touch it. The code, the requires and 
 
 ## Setup
 
-The keypair comes from the CLI, not from here — `vatio auth --new-key` writes
-`identity.pub` and `identity.pem` in the workspace, gitignores the private half
-and prints the `vatio.yml` to go with it. There is deliberately no rake task
-that does the same thing differently.
+The keypair comes from `openssl`, not from here. There is deliberately no
+rake task for it:
+
+```bash
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out vatio-private.pem
+openssl pkey -in vatio-private.pem -pubout
+```
+
+The public half goes to Vatio with the MCP's `set_auth` (`public_key`, the
+PEM); the private half goes in this app's secrets, never in the repository.
+See <https://vatio.ai/docs/authentication#set-it-up>.
 
 ```ruby
 # config/initializers/vatio.rb
@@ -39,7 +47,8 @@ end
 ```
 
 `algorithm` is inferred from the key — the curve fixes it for EC, RS256 for RSA
-— and has to match `auth.algorithm` in `vatio.yml`.
+— and has to match the algorithm Vatio verifies with (`set_auth`'s
+`algorithm`, taken from the key unless given).
 
 ## The web
 
@@ -78,14 +87,12 @@ uncached endpoint instead.
 ## WhatsApp and Instagram
 
 A WhatsApp or Instagram chat has no page to put a token on, so when a private
-tool needs one Vatio sends the contact a "Sign in" button. It opens
-`auth.sign_in_url` from `vatio.yml` with a `code`; sign them in the way your
-site already does, then send them back:
+tool needs one Vatio sends the contact a "Sign in" button. It opens the
+`sign_in_url` given to the MCP's `set_auth`, with a `code`; sign them in the
+way your site already does, then send them back:
 
 ```ruby
-# auth:
-#   public_key: identity.pub
-#   sign_in_url: https://acme.com/vatio/sign-in
+# set_auth: { "sign_in_url": "https://acme.com/vatio/sign-in" }
 class VatioSignInsController < ApplicationController
   before_action :authenticate_user!   # your own login
 
@@ -126,7 +133,7 @@ class Api::BookingsController < ApplicationController
 end
 ```
 
-Scope by `vatio_subject` and nothing else. Vatio already refuses to deploy a
+Scope by `vatio_subject` and nothing else. Vatio already refuses a
 private tool that takes `user_id` as a parameter — the model fills parameters
 and can be talked into filling that one with someone else's id — and the same
 reasoning applies one layer down: an endpoint that accepts an id has to
@@ -178,12 +185,13 @@ Vatio::Server::Client.new(server_key: tenant.vatio_server_key, workspace: tenant
 
 `SendMessageJob` always uses the global configuration.
 
-## Server API (messages)
+## Server API (events and messages)
 
 Everything above runs without a network call. This part is the opposite: a
-client for the server API, which has the agent write to someone first on
+client for the server API, which wakes the agent to write to someone first on
 WhatsApp — an order that shipped, an appointment tomorrow, a quote that is
-ready — and the receiver for the webhooks that say how it went. It is a
+ready — or sends your own words as written, and the receiver for the webhooks
+that say how it went. It is a
 separate require, so an app that only signs tokens never loads it:
 
 ```ruby
@@ -191,48 +199,82 @@ separate require, so an app that only signs tokens never loads it:
 require "vatio/server"
 
 Vatio::Server.configure do |c|
-  c.server_key     = ENV.fetch("VATIO_SERVER_KEY")       # vsk_..., from `vatio keys create secret`
+  c.server_key     = ENV.fetch("VATIO_SERVER_KEY")       # vsk_..., from the inbox's Settings → API keys
   c.workspace      = "acme"                               # defaults to Vatio::Identity's audience
   c.webhook_secret = ENV["VATIO_WEBHOOK_SECRET"]          # whsec_..., for the receiver below
 end
 ```
 
-A secret key belongs to one workspace and one environment, and a preview key
-can only write, from Vatio's shared WhatsApp number, to someone on the
+A secret key belongs to one workspace and is live (`vsk_live_…`) or test
+(`vsk_preview_…`); it is created in the inbox, never through the MCP, because
+it is shown once. A test key can only write, from Vatio's shared WhatsApp number, to someone on the
 workspace's team with their WhatsApp verified, or to a customer phone added in
 the inbox's Try the agent panel (WhatsApp). Keep it on your server: it can
 message your customers. Net::HTTP does the talking
 (`base_url`, `open_timeout` and `read_timeout` are there if you need them);
 there is no other dependency.
 
-### Sending
+### Waking the agent
+
+```ruby
+event = Vatio::Server.publish_event(
+  to: "+56912345678",
+  event: "Order #1042 shipped today with Starken, tracking 99812. Tell them, and offer the tracking link.",
+  key: "order-1042-shipped",
+  required: true
+)
+event["status"]   # => "scheduled"
+```
+
+`publish_event` tells the agent what happened, or what to tell the person, and
+returns the event as a Hash, as the API answers it
+([Events](https://vatio.ai/docs/api/events)). When it falls due the agent looks
+things up with its tools and writes on WhatsApp, in its own words:
+
+- **`event:`** — written for the agent, not as the message: what happened and
+  how to look it up (an order's number, a task's id). Up to 1,000 characters.
+- **`at:`** — a `Time` or an ISO 8601 string; now when left out.
+- **`key:`** — names the event. Publishing the same key again moves or
+  rewrites it while it waits, and changes nothing once it went out, so a
+  retry never reaches anyone twice.
+- **`required:`** — `true` and the agent always writes. Without it, the agent
+  may decide there is nothing to say (the task was closed, the date moved),
+  and the message ends `skipped`.
+- **`template:`** — opens the conversation if the person's 24-hour window is
+  closed when it falls due.
+
+The agent knows what it wrote and why on every later turn, so "yes, send it"
+gets an answer that knows what "it" is. This is the one way your backend has
+the agent write; `send_message` takes no `brief:` since 0.10.0 and raises
+`ArgumentError` if given one.
+
+### Sending as written
 
 ```ruby
 message = Vatio::Server.send_message(
   to: "+56912345678",
-  brief: "Order #1042 shipped today with Starken, tracking 99812. Offer to send the tracking link.",
-  external_ref: "order-1042-shipped"
+  text: "Your payment of $12,990 was received.",
+  template: { name: "payment_received", language: "es", params: ["Ana", "$12,990"] },
+  external_ref: "payment-881-received"
 )
 message.queued?   # => true -- recorded and on its way
 message.id        # => 81
 ```
 
-What goes out depends on WhatsApp's 24-hour window, which Vatio checks for
-you:
+Your own words, with no agent in between
+([Messages](https://vatio.ai/docs/api/messages)). What goes out depends on
+WhatsApp's 24-hour window, which Vatio checks for you:
 
-- **`brief:`** — the agent writes the message, and on every later turn it is
-  shown why it wrote, so "yes, send it" gets an answer that knows what "it"
-  is. Write it the way you would brief a colleague: the agent uses no facts
-  beyond the brief and its tools.
-- **`text:`** — your own words, sent as is.
-- **`template:`** — `{ name:, language:, params: [] }`, used only when the
-  window is closed, because then WhatsApp delivers nothing else. Send it
-  along with the brief to always reach the person. `Vatio::Server.templates`
-  lists what the number can send, with each body's parameter count:
+- **`text:`** — your own words, sent as is inside the window.
+- **`template:`** — `{ name:, language:, params: [] }`, sent when the window is
+  closed, because then WhatsApp delivers nothing else, or when there is no
+  `text:`. Send it along with the text to always reach the person.
+  `Vatio::Server.templates` lists what the number can send, with each body's
+  parameter count:
 
   ```ruby
   shipped = Vatio::Server.templates.find { |t| t.name == "order_shipped" }
-  Vatio::Server.send_message(to: phone, brief: brief, template: shipped.with_params("Ana", "#1042"))
+  Vatio::Server.send_message(to: phone, text: text, template: shipped.with_params("Ana", "#1042"))
   ```
 
   A URL button whose link ends in `{{1}}` takes its value per message, by
@@ -253,18 +295,19 @@ you:
   ] }
   ```
 
-The response only says it is queued: the agent's turn and Meta's delivery
-both happen after it. `Vatio::Server.message_status(id)` reads it back,
+The response only says it is queued: Meta's delivery happens after it.
+`Vatio::Server.message_status(id)` reads it back,
 with `content` (what reached the phone) once it is sent, and
 `Vatio::Server.messages(external_ref:, status:, limit:, before:)` lists
-them, newest first — or, better, the webhook tells you.
+them, newest first — or, better, the webhook tells you. The message an event
+ends up in is listed the same way.
 
 **Who it is.** If the person is one of your users, pass `subject:` (and
 `claims:`, as for the widget) and the message carries an identity signed
 with your key, so a private tool can run when they answer:
 
 ```ruby
-Vatio::Server.send_message(to: user.phone, brief: brief, external_ref: "invoice-#{invoice.id}-due",
+Vatio::Server.send_message(to: user.phone, text: text, external_ref: "invoice-#{invoice.id}-due",
   subject: user.id, claims: { name: user.name })
 ```
 
@@ -295,7 +338,7 @@ The subclasses are the decisions you actually make:
 
 ```ruby
 begin
-  Vatio::Server.send_message(to: phone, brief: brief, external_ref: ref)
+  Vatio::Server.send_message(to: phone, text: text, external_ref: ref)
 rescue Vatio::Server::OutsideWindow => e
   # Has not written in 24 hours and no template was sent. Only you know
   # whether a template is the right thing instead. e.last_inbound_at
@@ -329,7 +372,7 @@ Where ActiveJob is loaded, `Vatio::Server::SendMessageJob` takes the same
 keywords:
 
 ```ruby
-Vatio::Server::SendMessageJob.perform_later(to: order.phone, brief: brief,
+Vatio::Server::SendMessageJob.perform_later(to: order.phone, text: text,
   external_ref: "order-#{order.id}-shipped", subject: order.user_id)
 ```
 
@@ -353,7 +396,10 @@ reason — which means it waits in your queue, and its `exp` counts from then.
 
 Vatio POSTs `message.sent`, `message.failed`, `message.delivered`,
 `message.read`, `message.delivery_failed` and `message.replied` to your
-endpoint, signed with its `whsec_` secret. `data["message"]` is the message
+endpoint, signed with its `whsec_` secret, for your messages and for the ones
+the agent wrote from your events; `message.skipped` when the agent decided an
+event was not worth a message, and `event.failed` when one could not become a
+message at all. `data["message"]` is the message
 as `message_status` returns it, and `message.replied` adds `data["reply"]`
 (`chat_message_id`, `content`, `at`). `feedback.submitted` is a visitor's
 rating of a conversation, with `data["feedback"]`, `data["chat"]` and
@@ -400,19 +446,20 @@ teardown { Vatio::Server::Testing.real! }
 
 test "shipping tells the customer" do
   Order.ship!(order)
-  sent = Vatio::Server::Testing.messages.last
-  assert_equal "order-#{order.id}-shipped", sent.external_ref
-  assert_equal order.user_id.to_s, sent.subject
+  event = Vatio::Server::Testing.events.last
+  assert_equal "order-#{order.id}-shipped", event["key"]
+  assert event["required"]
 end
 
 test "a closed window falls back to email" do
   Vatio::Server::Testing.fail_next!(:outside_window)
-  assert_emails(1) { Order.ship!(order) }
+  assert_emails(1) { Order.pay!(order) }
 end
 ```
 
 `fake!` swaps the HTTP transport for an in-memory one — no network, no key
-needed — that answers as the API does: a queued message, a replay for a key
+needed — that answers as the API does: a scheduled event (`Testing.events`
+lists them, as Hashes), a queued message (`Testing.messages`), a replay for a key
 it has seen, `Conflict` for one reused with a different request. The answers
 go through the same parsing and error mapping as real ones, so what your code
 rescues in a test is what it rescues in production. `fail_next!` takes any
@@ -422,14 +469,14 @@ returns; `webhook("message.replied", message: {...})` builds a signed
 request for testing your receiver. With RSpec loaded:
 
 ```ruby
-expect { Order.ship!(order) }.to have_sent_message(to: order.phone, brief: a_string_including("#1042"))
+expect { Order.pay!(order) }.to have_sent_message(to: order.phone, text: a_string_including("$12,990"))
 ```
 
 See [Messages](https://vatio.ai/docs/api/messages) for the API itself.
 
 ## Async tools
 
-A tool declared `async:` in its `tools/*.yml` is one whose work takes longer
+A tool declared with `async` (the MCP's `set_tool`) is one whose work takes longer
 than a reply can wait: Vatio calls your endpoint with a job, your endpoint
 answers 202 at once, and your worker posts the result when it has it. The
 agent tells the person it is on it, knows the job is running on every turn,

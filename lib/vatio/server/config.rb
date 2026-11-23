@@ -58,7 +58,7 @@ module Vatio
         value = server_key.to_s.strip
         return value unless value.empty?
 
-        raise ConfigurationError, missing("server_key (a vsk_ key from `vatio keys create`)")
+        raise ConfigurationError, missing("server_key (a vsk_ key from API keys in the inbox)")
       end
 
       def base_url!

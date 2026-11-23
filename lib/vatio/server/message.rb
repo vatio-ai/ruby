@@ -59,7 +59,7 @@ module Vatio
     end
 
     # A comment on your Instagram posts, which a private reply answers:
-    # `send_message(comment_id: comment.id, brief: ...)`. `from` is
+    # `send_message(comment_id: comment.id, text: ...)`. `from` is
     # `{"id", "username"}`, `media` `{"id", "product_type"}`. `reply_until` is
     # when Instagram stops taking the reply; `replied_message_id` the message
     # that took it, once one did.

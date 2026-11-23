@@ -8,7 +8,7 @@ module Vatio
     # `Vatio::Server.send_message` on your queue, with the same keywords:
     #
     #   Vatio::Server::SendMessageJob.perform_later(
-    #     to: order.phone, brief: "Order #{order.number} shipped...",
+    #     to: order.phone, text: "Order #{order.number} shipped...",
     #     external_ref: "order-#{order.id}-shipped", subject: order.user_id
     #   )
     #
