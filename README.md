@@ -403,7 +403,10 @@ message at all. `data["message"]` is the message
 as `message_status` returns it, and `message.replied` adds `data["reply"]`
 (`chat_message_id`, `content`, `at`). `feedback.submitted` is a visitor's
 rating of a conversation, with `data["feedback"]`, `data["chat"]` and
-`data["contact"]` ([payload](https://vatio.ai/docs/api/webhooks#ratings)):
+`data["contact"]` ([payload](https://vatio.ai/docs/api/webhooks#ratings)).
+`question.asked` and `question.resolved` are the agent's questions to the
+team, with `data["question"]`, `data["chat"]` and `data["contact"]`
+([payload](https://vatio.ai/docs/api/webhooks#questions-to-the-team)):
 
 ```ruby
 # config/routes.rb
