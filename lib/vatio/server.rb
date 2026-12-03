@@ -39,6 +39,10 @@ module Vatio
   #   )
   #
   #   Vatio::Server.send_message(to: "+56912345678", template: shipped.with_params("Ana", "#1042"))
+  #
+  #   # A signed-in user of your app: the agent writes in their conversation
+  #   # there, and your webhook hears message.sent to send the push.
+  #   Vatio::Server.publish_event(to: { user: "42" }, event: "Their plan is published.", required: true)
   module Server
     # Long enough for the person to answer tomorrow and still be signed in
     # when they do -- the token is what lets a private tool run on their

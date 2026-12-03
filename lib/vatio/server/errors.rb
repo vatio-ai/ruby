@@ -30,6 +30,7 @@ module Vatio
         when "outside_window" then OutsideWindow
         when "opted_out" then OptedOut
         when "human_takeover", "handoff_pending" then HumanAnswering
+        when "daily_limit_reached" then DailyLimitReached
         when /\Atemplate_/ then TemplateError
         when "rate_limited" then RateLimited
         when "invalid_key", "workspace_forbidden" then Unauthorized
@@ -113,6 +114,20 @@ module Vatio
     # signed in as someone else, or the WhatsApp number is not connected or
     # not live.
     Conflict = Class.new(Error)
+
+    # A user of your app was already written the most Vatio writes one
+    # person in a day (3). Send your own push instead, or try again from
+    # `resets_at`.
+    class DailyLimitReached < Conflict
+      def limit = details["limit"]
+
+      def resets_at
+        value = details["resets_at"]
+        value && Time.iso8601(value.to_s)
+      rescue ArgumentError
+        nil
+      end
+    end
 
     # More than 60 messages a minute on one key.
     class RateLimited < Error

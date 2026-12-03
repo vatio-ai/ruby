@@ -25,10 +25,14 @@ module Vatio
       # webhook.
       #
       # to:       a phone number, or on Instagram the person's @username or
-      #           Instagram-scoped id.
-      # channel:  "whatsapp" (the default) or "instagram". An Instagram DM
-      #           only reaches someone who wrote in the last 24 hours, and
-      #           takes no template.
+      #           Instagram-scoped id, or `{ user: "42" }`: a signed-in user
+      #           of your app, by the `sub` of the tokens your app signs for
+      #           them. In the app it is written into their conversation,
+      #           with no window and no template, up to 3 a day per person;
+      #           your webhook hears `message.sent` to send the push.
+      # channel:  "whatsapp" (the default), "instagram", or "app" (implied by
+      #           `to: { user: }`). An Instagram DM only reaches someone who
+      #           wrote in the last 24 hours, and takes no template.
       # comment_id: an Instagram comment on your posts (an `instagram.comment`
       #           webhook, or `instagram_comments`): a private reply, the one
       #           DM Instagram lets you send whoever wrote it, within 7 days.
@@ -65,7 +69,7 @@ module Vatio
         identity ||= identity_for(subject: subject, claims: claims, ttl: identity_ttl) if subject
         key = present(idempotency_key) || present(external_ref)
         body = {
-          to: to&.to_s,
+          to: recipient(to),
           channel: channel&.to_s,
           comment_id: comment_id&.to_s,
           text: text,
@@ -83,10 +87,24 @@ module Vatio
       # writes, or nothing when there is nothing to say -- with `required`
       # it always writes. `key` names it, so publishing it again moves or
       # rewrites it while it waits. Returns the event as the API shows it.
-      def publish_event(to:, event:, at: nil, key: nil, required: false, template: nil, external_ref: nil)
+      #
+      # to: a phone number (WhatsApp), or `{ user: "42" }` for a signed-in
+      # user of your app: the agent writes in their conversation in the app
+      # and your webhook hears `message.sent` (with `chat_id` and `preview`)
+      # to send the push. No `template` for a user of the app.
+      #
+      # subject / identity: as in send_message, so a private tool runs in the
+      # turn that writes. For an event `at` a later time, a token this signs
+      # is good only from then (`nbf`) until identity_ttl after it, rather
+      # than from now: it waits on the event and then sits on the chat.
+      def publish_event(to:, event:, at: nil, key: nil, required: false, template: nil, external_ref: nil,
+                        subject: nil, claims: {}, identity_ttl: IDENTITY_TTL, identity: nil)
+        raise ArgumentError, "vatio server: pass subject: or identity:, not both" if subject && identity
+
+        identity ||= event_identity(subject, claims, identity_ttl, at) if subject
         body = {
-          to: to.to_s, event: event, at: at.respond_to?(:iso8601) ? at.iso8601 : at, key: key, required: required || nil,
-          template: template && normalize_template(template), external_ref: external_ref
+          to: recipient(to), event: event, at: at.respond_to?(:iso8601) ? at.iso8601 : at, key: key, required: required || nil,
+          template: template && normalize_template(template), external_ref: external_ref, identity: identity
         }.compact
         request(:post, "events", body: body).body
       end
@@ -186,6 +204,36 @@ module Vatio
           button = button.to_h.transform_keys(&:to_s)
           { index: button["index"], params: Array(button["params"]).map(&:to_s) }
         end
+      end
+
+      # A phone number or an account as a string; a user of the app as
+      # { user: "<sub>" }.
+      def recipient(to)
+        return nil if to.nil?
+        return to.to_s unless to.is_a?(Hash)
+
+        hash = to.transform_keys(&:to_s)
+        raise ArgumentError, "vatio server: to is a phone number or { user: \"<sub>\" }" unless hash.keys == [ "user" ]
+
+        { user: hash["user"].to_s }
+      end
+
+      # Now to now + ttl for an event due now; `nbf` = at to at + ttl for one
+      # due later, so the token is never good while it only waits.
+      def event_identity(subject, claims, ttl, at)
+        due = due_time(at)
+        ahead = due ? (due - Time.now).ceil : 0
+        return identity_for(subject: subject, claims: claims, ttl: ttl) if ahead <= 0
+
+        identity_for(subject: subject, claims: claims.merge("nbf" => due.to_i), ttl: ttl.to_i + ahead)
+      end
+
+      # `at` as a Time: a Time, a DateTime, or an ISO 8601 string; nil for none.
+      def due_time(at)
+        time = at.is_a?(String) ? Time.iso8601(at) : at
+        time.respond_to?(:to_time) ? time.to_time : nil
+      rescue ArgumentError
+        nil
       end
 
       def present(value)

@@ -241,7 +241,28 @@ things up with its tools and writes on WhatsApp, in its own words:
   may decide there is nothing to say (the task was closed, the date moved),
   and the message ends `skipped`.
 - **`template:`** — opens the conversation if the person's 24-hour window is
-  closed when it falls due.
+  closed when it falls due. WhatsApp only.
+- **`subject:` / `identity:`** — as in `send_message`, so a private tool runs
+  in the turn that writes. For an event `at` a later time, a token `subject:`
+  signs is good from `at` (`nbf`) until `identity_ttl:` (48 hours) after it,
+  not from now: it never sits valid on an event that is only waiting.
+
+`to: { user: "42" }` (0.11.0) is a signed-in user of your app, by the `sub`
+your app signs their tokens with: the agent writes in their conversation in
+the app, with no window and no template, up to 3 a day per person. Vatio sends
+no push: your webhook hears `message.sent` with `channel: "app"`, `user`,
+`chat_id` and `preview`, and your backend sends one that opens that
+conversation ([In your app](https://vatio.ai/docs/api/events#in-your-app)).
+`send_message(to: { user: "42" }, text: ...)` writes your own words there.
+
+```ruby
+Vatio::Server.publish_event(to: { user: user.id }, event: "Their plan is published.", required: true, subject: user.id)
+
+on_vatio_event "message.sent" do |event|
+  message = Vatio::Server::Message.from(event["data"]["message"])
+  PushNotifier.call(user_id: message.user, body: message.preview, chat_id: message.chat_id) if message.app?
+end
+```
 
 The agent knows what it wrote and why on every later turn, so "yes, send it"
 gets an answer that knows what "it" is. This is the one way your backend has
@@ -355,8 +376,9 @@ end
 | `OutsideWindow` | `outside_window`, with `last_inbound_at` |
 | `OptedOut` | `opted_out` |
 | `HumanAnswering` | `human_takeover`, `handoff_pending` |
+| `DailyLimitReached` | `daily_limit_reached`: a user of your app was already written 3 messages today; `limit`, `resets_at`. A `Conflict` |
 | `TemplateError` | `template_not_found` (often created in Meta a minute ago: Vatio is syncing, retry shortly), `template_not_approved`, `template_params`, `template_buttons`, `template_components`, `template_required` |
-| `InvalidRequest` | Any other 422: `invalid_recipient`, `content_required`, `invalid_identity`, `not_a_test_phone`… |
+| `InvalidRequest` | Any other 422: `invalid_recipient`, `content_required`, `invalid_identity`, `identity_mismatch`, `templates_not_supported`, `not_a_test_phone`… |
 | `Unauthorized` | 401 / 403: the key is wrong, revoked, or another workspace's |
 | `Conflict` | Any other 409: `idempotency_conflict` (`details["message_id"]`), `identity_conflict`, `whatsapp_not_connected`, `whatsapp_paused`, `whatsapp_number_unhealthy` (Meta refuses every send from the number; `details["issue"]` says why and the fix) |
 | `NotFound` | `message_status` with an id this key cannot see |

@@ -31,12 +31,15 @@ module Vatio
     # sent, or failed (with `error["code"]`). `content` is what reached the
     # phone -- the agent's words, your text as sent, or the template rendered
     # -- and `chat_message_id` its row in the conversation, once it is sent.
+    # `preview` is its first 140 characters, for a push notification. In the
+    # app (`channel` "app"), `user` is the `sub` it went to and `chat_id` the
+    # conversation the push opens.
     # `delivery` is Meta's word on it -- sent, delivered, read or failed --
     # once there is one. Nested hashes (`template`, `delivery`, `error`) keep
     # the API's string keys.
     Message = Struct.new(
-      :id, :status, :mode, :channel, :environment, :to, :comment_id, :chat_id, :external_ref, :idempotency_key,
-      :brief, :text, :template, :content, :chat_message_id, :delivery, :error, :sent_at, :replied_at,
+      :id, :status, :mode, :channel, :environment, :to, :user, :comment_id, :chat_id, :external_ref, :idempotency_key,
+      :brief, :text, :template, :content, :preview, :chat_message_id, :delivery, :error, :sent_at, :replied_at,
       :created_at, :replayed,
       keyword_init: true
     ) do
@@ -56,6 +59,8 @@ module Vatio
       def replied? = !replied_at.nil?
 
       def error_code = error && error["code"]
+
+      def app? = channel == "app"
     end
 
     # A comment on your Instagram posts, which a private reply answers:

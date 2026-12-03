@@ -256,10 +256,17 @@ module Vatio
         # An event, as the API answers it: scheduled for `at`, or now.
         def publish(params)
           return refusal(422, "event_required", "Send `event`.") if params["event"].to_s.strip.empty?
-          return refusal(422, "invalid_recipient", "to must be a phone number in international format.") if params["to"].to_s.gsub(/\D/, "").length < 8
+
+          user = app_user(params["to"])
+          if user
+            return refusal(422, "templates_not_supported", "A user of your app takes no template.") if params["template"]
+          elsif params["to"].is_a?(Hash) || params["to"].to_s.gsub(/\D/, "").length < 8
+            return refusal(422, "invalid_recipient", "to must be a phone number in international format, or { user: }.")
+          end
 
           id = (@next_id += 1)
-          event = { "id" => id, "status" => "scheduled", "source" => "api", "to" => "+#{params["to"].to_s.gsub(/\D/, "")}",
+          event = { "id" => id, "status" => "scheduled", "source" => "api", "channel" => user ? "app" : "whatsapp",
+                    "to" => user || "+#{params["to"].to_s.gsub(/\D/, "")}", "user" => user,
                     "event" => params["event"], "at" => params["at"] || Time.now.utc.iso8601, "key" => params["key"],
                     "required" => params["required"] == true, "template" => params["template"],
                     "external_ref" => params["external_ref"], "created_at" => Time.now.utc.iso8601 }
@@ -276,7 +283,10 @@ module Vatio
               message_id: previous[:id])
           end
 
-          to = params["to"].to_s
+          user = app_user(params["to"])
+          return refusal(422, "invalid_recipient", "to must be a phone number or { user: }.") if params["to"].is_a?(Hash) && !user
+
+          to = user || params["to"].to_s
           comment = nil
           if params["comment_id"]
             comment = Testing.instagram_comments.map { |item| item.transform_keys(&:to_s) }
@@ -289,7 +299,9 @@ module Vatio
             to = "@#{comment.dig("from", "username") || comment.dig("from", "id")}"
           end
           instagram = params["channel"].to_s == "instagram" || !comment.nil?
-          if comment
+          if user
+            return refusal(422, "templates_not_supported", "A user of your app takes no template.") if params["template"]
+          elsif comment
             return refusal(422, "templates_not_supported", "Instagram has no message templates.") if params["template"]
           elsif instagram
             return refusal(422, "invalid_recipient", "to must be an Instagram @username or id.") unless to.match?(/\A@?[A-Za-z0-9._]{1,32}\z/)
@@ -304,7 +316,7 @@ module Vatio
             return refusal(422, "content_required", "Send `text` or a `template`.")
           end
 
-          mode = if (comment || Testing.window_open?) && params["text"] then "text"
+          mode = if (user || comment || Testing.window_open?) && params["text"] then "text"
           elsif params["template"] && !comment then "template"
           end
           unless mode
@@ -318,10 +330,15 @@ module Vatio
           template = (template if mode == "template")
 
           id = (@next_id += 1)
+          channel = if user then "app"
+          elsif instagram then "instagram"
+          else "whatsapp"
+          end
           payload = {
-            id: id, status: "queued", mode: mode, channel: instagram ? "instagram" : "whatsapp", environment: "live",
-            to: instagram ? to : "+#{to.gsub(/\D/, "")}", comment_id: comment && comment["id"].to_s, chat_id: id, external_ref: params["external_ref"], idempotency_key: key,
-            text: text, template: template, content: nil, chat_message_id: nil,
+            id: id, status: "queued", mode: mode, channel: channel, environment: "live",
+            to: (user || instagram) ? to : "+#{to.gsub(/\D/, "")}", user: user, comment_id: comment && comment["id"].to_s, chat_id: id,
+            external_ref: params["external_ref"], idempotency_key: key,
+            text: text, template: template, content: nil, preview: nil, chat_message_id: nil,
             delivery: nil, error: nil, sent_at: nil, replied_at: nil, created_at: Time.now.utc.iso8601
           }
           @payloads[id] = JSON.parse(JSON.generate(payload))
@@ -330,9 +347,17 @@ module Vatio
             id: id, to: params["to"], text: params["text"], template: params["template"],
             external_ref: params["external_ref"], idempotency_key: key, identity: params["identity"],
             subject: claims["sub"], claims: claims.reject { |name, _| Identity::REGISTERED_CLAIMS.include?(name) },
-            mode: mode, channel: instagram ? "instagram" : "whatsapp", comment_id: comment && comment["id"].to_s
+            mode: mode, channel: channel, comment_id: comment && comment["id"].to_s
           ).freeze
           json(202, payload)
+        end
+
+        # The `sub` of `to: { user: }`, or nil for a phone or an account.
+        def app_user(to)
+          return unless to.is_a?(Hash) && to.keys == [ "user" ]
+
+          sub = to["user"].to_s.strip
+          sub.empty? ? nil : sub
         end
 
         # As the callback endpoint answers: progress 202 while the job runs,
