@@ -205,11 +205,12 @@ Vatio::Server.configure do |c|
 end
 ```
 
-A secret key belongs to one workspace and is live (`vsk_live_…`) or test
-(`vsk_preview_…`); it is created in the inbox, never through the MCP, because
-it is shown once. A test key can only write, from Vatio's shared WhatsApp number, to someone on the
-workspace's team with their WhatsApp verified, or to a customer phone added in
-the inbox's Try the agent panel (WhatsApp). Keep it on your server: it can
+A secret key (`vsk_…`) belongs to one workspace and serves your customers and
+your team's tests; it is created in the inbox, never through the MCP, because
+it is shown once. Until the workspace connects its own WhatsApp number, the
+key writes from Vatio's shared number, and only to someone on the workspace's
+team with their WhatsApp verified, or to a customer phone added in the inbox's
+Try the agent panel (WhatsApp). Keep it on your server: it can
 message your customers. Net::HTTP does the talking
 (`base_url`, `open_timeout` and `read_timeout` are there if you need them);
 there is no other dependency.
