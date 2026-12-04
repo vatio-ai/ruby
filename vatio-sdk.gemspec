@@ -23,7 +23,7 @@ Gem::Specification.new do |spec|
   spec.metadata = {
     "source_code_uri" => "https://github.com/vatio-ai/ruby",
     "bug_tracker_uri" => "https://github.com/vatio-ai/ruby/issues",
-    "documentation_uri" => "https://vatio.ai/docs/sdk/ruby"
+    "documentation_uri" => "https://vatio.ai/docs/api/ruby"
   }
 
   spec.files = Dir["lib/**/*.rb", "README.md", "LICENSE.txt"]

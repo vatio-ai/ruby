@@ -507,7 +507,7 @@ than a reply can wait: Vatio calls your endpoint with a job, your endpoint
 answers 202 at once, and your worker posts the result when it has it. The
 agent tells the person it is on it, knows the job is running on every turn,
 and gives them the result in the same conversation, on any channel
-([Long-running tools](https://vatio.ai/docs/guides/ai-agent-long-running-tools)).
+([Long-running tools](https://vatio.ai/docs/async)).
 It is part of `require "vatio/server"`, and needs no server key: the job's
 callback URL is signed and names that one job.
 
