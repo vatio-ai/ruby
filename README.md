@@ -199,7 +199,7 @@ separate require, so an app that only signs tokens never loads it:
 require "vatio/server"
 
 Vatio::Server.configure do |c|
-  c.server_key     = ENV.fetch("VATIO_SERVER_KEY")       # vsk_..., from the inbox's Settings → API keys
+  c.server_key     = ENV.fetch("VATIO_SERVER_KEY")       # vsk_..., from the inbox's Settings → Backend
   c.workspace      = "acme"                               # defaults to Vatio::Identity's audience
   c.webhook_secret = ENV["VATIO_WEBHOOK_SECRET"]          # whsec_..., for the receiver below
 end
