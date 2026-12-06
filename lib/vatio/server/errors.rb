@@ -82,9 +82,10 @@ module Vatio
     # The contact asked not to be written to from this number.
     OptedOut = Class.new(Error)
 
-    # A person is answering this conversation from the inbox
-    # (`human_takeover`), or it is waiting for one (`handoff_pending`).
-    # Writing over them is exactly what this refusal is for.
+    # A person is answering this conversation from the WhatsApp Business or
+    # Instagram app (`human_takeover`); `handoff_pending` is an older code
+    # that Vatio no longer sends. Writing over them is exactly what this
+    # refusal is for.
     HumanAnswering = Class.new(Error)
 
     # The template cannot be sent as given: not found (often created in Meta a

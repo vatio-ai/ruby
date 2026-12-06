@@ -365,8 +365,8 @@ rescue Vatio::Server::OutsideWindow => e
   # Has not written in 24 hours and no template was sent. Only you know
   # whether a template is the right thing instead. e.last_inbound_at
 rescue Vatio::Server::OptedOut, Vatio::Server::HumanAnswering
-  # They asked not to be written to, or a person has the conversation
-  # (human_takeover, handoff_pending). Leave it.
+  # They asked not to be written to, or a person is answering from the
+  # WhatsApp Business or Instagram app (human_takeover). Leave it.
 rescue Vatio::Server::RateLimited, Vatio::Server::Unavailable => e
   # e.retryable? is true for these two only. Retry with the same key.
 end
