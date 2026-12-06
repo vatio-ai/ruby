@@ -82,7 +82,7 @@ module Vatio
       end
 
       # Inferred from the key unless pinned. Whatever it ends up being has to
-      # equal the algorithm set_auth holds in Vatio, and it is never read from the
+      # equal the agent's auth.algorithm in Vatio, and it is never read from the
       # token's own header on either side: that header is attacker-controlled,
       # and believing it is exactly the algorithm-confusion bug.
       def algorithm

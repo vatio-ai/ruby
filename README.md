@@ -34,8 +34,8 @@ openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out vatio-private.
 openssl pkey -in vatio-private.pem -pubout
 ```
 
-The public half goes to Vatio with the MCP's `set_auth` (`public_key`, the
-PEM); the private half goes in this app's secrets, never in the repository.
+The public half goes to Vatio as the agent's `auth`, with the MCP's
+`update_agent` (`auth: { public_key }`, the PEM); the private half goes in this app's secrets, never in the repository.
 See <https://vatio.ai/docs/authentication#set-it-up>.
 
 ```ruby
@@ -47,8 +47,8 @@ end
 ```
 
 `algorithm` is inferred from the key — the curve fixes it for EC, RS256 for RSA
-— and has to match the algorithm Vatio verifies with (`set_auth`'s
-`algorithm`, taken from the key unless given).
+— and has to match the algorithm Vatio verifies with (the agent's
+`auth.algorithm`, taken from the key unless given).
 
 ## The web
 
@@ -88,11 +88,11 @@ uncached endpoint instead.
 
 A WhatsApp or Instagram chat has no page to put a token on, so when a private
 tool needs one Vatio sends the contact a "Sign in" button. It opens the
-`sign_in_url` given to the MCP's `set_auth`, with a `code`; sign them in the
+agent's `auth.sign_in_url` (set with the MCP's `update_agent`), with a `code`; sign them in the
 way your site already does, then send them back:
 
 ```ruby
-# set_auth: { "sign_in_url": "https://acme.com/vatio/sign-in" }
+# update_agent: { "auth": { "sign_in_url": "https://acme.com/vatio/sign-in" } }
 class VatioSignInsController < ApplicationController
   before_action :authenticate_user!   # your own login
 
