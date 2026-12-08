@@ -19,10 +19,10 @@ module Vatio
         @transport = transport
       end
 
-      # Has the agent write to `to` first. Returns a Message, `queued`: it
-      # is recorded and on its way, and the send itself happens a moment
-      # later -- read it back with `message_status` or hear about it on your
-      # webhook.
+      # Writes to `to` first. Returns a Message, `queued`: it is recorded
+      # and on its way, and the send itself happens a moment later -- read it
+      # back with `message_status` or hear about it on your webhook. For later,
+      # schedule_message.
       #
       # to:       a phone number, or on Instagram the person's @username or
       #           Instagram-scoped id, or `{ user: "42" }`: a signed-in user
@@ -38,6 +38,10 @@ module Vatio
       #           DM Instagram lets you send whoever wrote it, within 7 days.
       #           Needs no `to` or `channel`.
       # text:     your own words, sent as is.
+      # brief:    what to tell them, for the agent to write the message from,
+      #           in their language and with its tools. Inside the 24-hour
+      #           window the agent writes it; outside it the template goes,
+      #           and the agent has the brief when they answer.
       # template: { name:, language:, params: [], buttons: [{ index:, params: [] }] },
       #           used only when the 24-hour window is closed -- send it too
       #           to always reach the person. `buttons` fills URL buttons
@@ -56,15 +60,9 @@ module Vatio
       # now + identity_ttl), so a private tool can run when they answer. The
       # exp has to cover how long they may take to: past it, they are
       # answered as a stranger. Or pass a token you signed as `identity:`.
-      # Your own text or a template, sent as written: no agent in between. To
-      # have the agent write, publish_event.
-      def send_message(to: nil, channel: nil, comment_id: nil, text: nil, template: nil, external_ref: nil,
-                       idempotency_key: nil, subject: nil, claims: {}, identity_ttl: IDENTITY_TTL, identity: nil, brief: nil)
+      def send_message(to: nil, channel: nil, comment_id: nil, text: nil, brief: nil, template: nil, external_ref: nil,
+                       idempotency_key: nil, subject: nil, claims: {}, identity_ttl: IDENTITY_TTL, identity: nil)
         raise ArgumentError, "vatio server: pass subject: or identity:, not both" if subject && identity
-        if brief
-          raise ArgumentError, "vatio server: send_message no longer takes brief:. To have the agent write, " \
-            "publish_event(to:, event:, required: true)."
-        end
 
         identity ||= identity_for(subject: subject, claims: claims, ttl: identity_ttl) if subject
         key = present(idempotency_key) || present(external_ref)
@@ -73,6 +71,7 @@ module Vatio
           channel: channel&.to_s,
           comment_id: comment_id&.to_s,
           text: text,
+          brief: brief,
           template: template && normalize_template(template),
           external_ref: external_ref,
           identity: identity
@@ -80,6 +79,37 @@ module Vatio
 
         response = request(:post, "messages", body: body, headers: key ? { "Idempotency-Key" => key } : {})
         Message.from(response.body, replayed: response.headers["idempotent-replayed"] == "true")
+      end
+
+      # The same message, sent at `at` (a Time, or ISO 8601 with its offset)
+      # rather than now, on WhatsApp or in your app. It waits on Vatio, and
+      # when it is due goes out as send_message would then: the window, the
+      # template and quiet hours are checked at that time. Returns the
+      # scheduled message as the API shows it on /events (`kind: "message"`,
+      # `status: "scheduled"`); once it goes out, its `message` is the
+      # Message's fields. `key` (external_ref when left out) names it:
+      # scheduled again with the same key while it waits, it is moved or
+      # rewritten; cancel_event(id) or cancel_event(key:) calls it off.
+      def schedule_message(to:, at:, channel: nil, text: nil, brief: nil, template: nil, key: nil, external_ref: nil,
+                           subject: nil, claims: {}, identity_ttl: IDENTITY_TTL, identity: nil)
+        raise ArgumentError, "vatio server: pass subject: or identity:, not both" if subject && identity
+
+        identity ||= event_identity(subject, claims, identity_ttl, at) if subject
+        key = present(key) || present(external_ref)
+        body = {
+          to: recipient(to), channel: channel&.to_s, at: at.respond_to?(:iso8601) ? at.iso8601 : at, text: text,
+          brief: brief, template: template && normalize_template(template), external_ref: external_ref,
+          identity: identity
+        }.compact
+        request(:post, "messages", body: body, headers: key ? { "Idempotency-Key" => key } : {}).body
+      end
+
+      # Calls off an event or a scheduled message still waiting, by its id
+      # or its key. Returns it as the API shows it, `cancelled`.
+      def cancel_event(id = nil, key: nil)
+        raise ArgumentError, "vatio server: pass the id or key:" if id.nil? && present(key).nil?
+
+        id ? request(:delete, "events/#{escape(id)}").body : request(:delete, "events", query: { key: key }).body
       end
 
       # Wakes the agent for one person: `event` is what happened, or what to

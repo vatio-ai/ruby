@@ -76,6 +76,8 @@ module Vatio
 
       def send_message(**options) = client.send_message(**options)
       def publish_event(**options) = client.publish_event(**options)
+      def schedule_message(**options) = client.schedule_message(**options)
+      def cancel_event(id = nil, key: nil) = client.cancel_event(id, key: key)
       def message_status(id) = client.message_status(id)
       def messages(**filters) = client.messages(**filters)
       def templates = client.templates

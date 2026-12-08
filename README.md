@@ -266,9 +266,9 @@ end
 ```
 
 The agent knows what it wrote and why on every later turn, so "yes, send it"
-gets an answer that knows what "it" is. This is the one way your backend has
-the agent write; `send_message` takes no `brief:` since 0.10.0 and raises
-`ArgumentError` if given one.
+gets an answer that knows what "it" is. `send_message(brief:)` (0.12.0) has
+the agent write too, always, without deciding whether it is worth a message:
+see below.
 
 ### Sending as written
 
@@ -288,6 +288,10 @@ Your own words, with no agent in between
 WhatsApp's 24-hour window, which Vatio checks for you:
 
 - **`text:`** — your own words, sent as is inside the window.
+- **`brief:`** — what to tell them, instead of `text:`: the agent writes the
+  message from it inside the window, in their language and with its tools,
+  and has it in front of it on every later turn. Outside the window the
+  template goes, and the agent has the brief when they answer.
 - **`template:`** — `{ name:, language:, params: [] }`, sent when the window is
   closed, because then WhatsApp delivers nothing else, or when there is no
   `text:`. Send it along with the text to always reach the person.
@@ -323,6 +327,23 @@ with `content` (what reached the phone) once it is sent, and
 `Vatio::Server.messages(external_ref:, status:, limit:, before:)` lists
 them, newest first — or, better, the webhook tells you. The message an event
 ends up in is listed the same way.
+
+**Later.** `schedule_message` (0.12.0) takes the same `to:`, `text:`,
+`brief:` and `template:`, and `at:`, on WhatsApp or in your app. It waits on
+Vatio and goes out when it is due, as `send_message` would then: the window
+and the template are checked at that time. It returns the scheduled message
+as a Hash (`"kind" => "message"`, `"status" => "scheduled"`), and `key:`
+(`external_ref:` when left out) names it: scheduled again with the same key
+while it waits, it is moved or rewritten.
+
+```ruby
+Vatio::Server.schedule_message(to: patient.phone, at: appointment.starts_at - 1.day,
+  brief: "Remind them of tomorrow's session at #{appointment.starts_at.strftime("%H:%M")} with #{therapist.name}.",
+  template: { name: "session_reminder", language: "es", params: [patient.first_name] },
+  key: "appointment-#{appointment.id}-reminder")
+
+Vatio::Server.cancel_event(key: "appointment-#{appointment.id}-reminder")   # the session was cancelled
+```
 
 **Who it is.** If the person is one of your users, pass `subject:` (and
 `claims:`, as for the widget) and the message carries an identity signed
