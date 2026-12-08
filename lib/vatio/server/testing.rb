@@ -45,6 +45,7 @@ module Vatio
         "outside_window" => 422, "opted_out" => 409, "human_takeover" => 409, "handoff_pending" => 409,
         "template_required" => 422, "template_not_found" => 422, "template_not_approved" => 422,
         "template_params" => 422, "content_required" => 422, "text_too_long" => 422, "key_in_use" => 409,
+        "message_not_scheduled" => 409,
         "invalid_recipient" => 422, "not_a_test_phone" => 422, "identity_not_configured" => 422,
         "invalid_identity" => 422, "whatsapp_not_connected" => 409, "whatsapp_paused" => 409,
         "whatsapp_number_unhealthy" => 409,
@@ -118,9 +119,10 @@ module Vatio
         # Each message the fake created, oldest first. A replay of an
         # idempotency key creates none, as it would not on Vatio.
         def messages = faking? ? fake.messages : []
-        # The events published and the messages scheduled (`kind` "message")
-        # while faking, as the API answered them.
+        # The events published while faking, as the API answered them.
         def events = faking? ? fake.events : []
+        # The messages scheduled with schedule_message, as first answered.
+        def scheduled = faking? ? fake.scheduled : []
 
         # Every request, reads included: [method, path, body].
         def requests = faking? ? fake.requests : []
@@ -201,7 +203,7 @@ module Vatio
       # answered from memory.
       class FakeTransport
         attr_accessor :fail_next
-        attr_reader :messages, :events, :requests, :callbacks
+        attr_reader :messages, :events, :scheduled, :requests, :callbacks
 
         def initialize
           @lock = Mutex.new
@@ -212,6 +214,7 @@ module Vatio
           @lock.synchronize do
             @messages = []
             @events = []
+            @scheduled = []
             @payloads = {}
             @by_key = {}
             @requests = []
@@ -246,7 +249,8 @@ module Vatio
           if method == "post" && path == "messages" && params["at"] then schedule(params, headers["Idempotency-Key"])
           elsif method == "post" && path == "messages" then create(params, headers["Idempotency-Key"])
           elsif method == "post" && path == "events" then publish(params)
-          elsif method == "delete" && path.match?(%r{\Aevents(/\d+)?\z}) then cancel(path[%r{\d+}], query["key"])
+          elsif method == "delete" && path.match?(%r{\Amessages(/\d+)?\z}) then cancel(path[%r{\d+}], query["key"])
+          elsif method == "delete" && path.match?(%r{\Aevents(/\d+)?\z}) then cancel_event(path[%r{\d+}], query["key"])
           elsif method == "get" && path == "messages" then list(query)
           elsif method == "get" && path == "templates" then json(200, { templates: Testing.templates.map(&:to_h) })
           elsif method == "get" && path == "instagram/comments" then comments(query)
@@ -268,7 +272,7 @@ module Vatio
           end
 
           id = (@next_id += 1)
-          event = { "id" => id, "kind" => "event", "status" => "scheduled", "source" => "api", "channel" => user ? "app" : "whatsapp",
+          event = { "id" => id, "status" => "scheduled", "source" => "api", "channel" => user ? "app" : "whatsapp",
                     "to" => user || "+#{params["to"].to_s.gsub(/\D/, "")}", "user" => user,
                     "event" => params["event"], "at" => params["at"] || Time.now.utc.iso8601, "key" => params["key"],
                     "required" => params["required"] == true, "template" => params["template"],
@@ -277,8 +281,8 @@ module Vatio
           json(202, event)
         end
 
-        # A message for later, as the API answers it: it waits among the
-        # events, `kind: "message"`. The same key while it waits moves it.
+        # A message for later, as the API answers it: `scheduled`, with the id
+        # message_status reads. The same key while it waits moves it.
         def schedule(params, key)
           user = app_user(params["to"])
           if user
@@ -290,23 +294,37 @@ module Vatio
             return refusal(422, "content_required", "Send `text`, `brief` or a `template`.")
           end
 
-          previous = key && @events.find { |event| event["key"] == key }
-          if previous && previous["kind"] != "message"
-            return refusal(409, "key_in_use", "This key already names an event (id #{previous["id"]}).")
+          if key && @events.any? { |event| event["key"] == key }
+            return refusal(409, "key_in_use", "This key already names an event.")
           end
 
+          previous = key && @payloads.values.find { |item| item["idempotency_key"] == key }
+          return json(200, previous, "idempotent-replayed" => "true") if previous && previous["status"] != "scheduled"
+
           id = previous ? previous["id"] : (@next_id += 1)
-          message = { "id" => id, "kind" => "message", "status" => "scheduled", "source" => "api",
-                      "channel" => user ? "app" : "whatsapp", "to" => user || "+#{params["to"].to_s.gsub(/\D/, "")}",
-                      "user" => user, "text" => params["text"], "brief" => params["brief"], "at" => params["at"],
-                      "key" => key, "template" => params["template"], "external_ref" => params["external_ref"],
-                      "created_at" => Time.now.utc.iso8601 }.freeze
-          @events.delete(previous) if previous
-          @events << message
+          message = { "id" => id, "status" => "scheduled", "mode" => nil, "channel" => user ? "app" : "whatsapp",
+                      "environment" => "live", "to" => user || "+#{params["to"].to_s.gsub(/\D/, "")}", "user" => user,
+                      "chat_id" => nil, "external_ref" => params["external_ref"], "idempotency_key" => key,
+                      "brief" => params["brief"], "text" => params["text"], "template" => params["template"],
+                      "content" => nil, "preview" => nil, "delivery" => nil, "error" => nil, "at" => params["at"],
+                      "sent_at" => nil, "replied_at" => nil, "created_at" => Time.now.utc.iso8601 }
+          @payloads[id] = message
+          @scheduled << message.freeze unless previous
           json(202, message)
         end
 
         def cancel(id, key)
+          message = id ? @payloads[id.to_i] : @payloads.values.find { |item| item["idempotency_key"] == key }
+          return refusal(404, "not_found", "Resource not found") unless message
+          unless message["status"] == "scheduled"
+            return refusal(409, "message_not_scheduled", "This message is #{message["status"]}, so there is nothing to cancel.")
+          end
+
+          @payloads[message["id"]] = message.merge("status" => "cancelled")
+          json(200, @payloads[message["id"]])
+        end
+
+        def cancel_event(id, key)
           event = @events.find { |item| id ? item["id"] == id.to_i : item["key"] == key }
           return refusal(404, "not_found", "Resource not found") unless event
           unless event["status"] == "scheduled"
@@ -319,6 +337,9 @@ module Vatio
         end
 
         def create(params, key)
+          if key && @payloads.values.any? { |item| item["status"] == "scheduled" && item["idempotency_key"] == key }
+            return refusal(409, "key_in_use", "A message scheduled with this key has not gone out yet.")
+          end
           if key && (previous = @by_key[key])
             return json(200, @payloads[previous[:id]], "idempotent-replayed" => "true") if previous[:params] == params
 

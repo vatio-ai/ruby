@@ -331,8 +331,9 @@ ends up in is listed the same way.
 **Later.** `schedule_message` (0.12.0) takes the same `to:`, `text:`,
 `brief:` and `template:`, and `at:`, on WhatsApp or in your app. It waits on
 Vatio and goes out when it is due, as `send_message` would then: the window
-and the template are checked at that time. It returns the scheduled message
-as a Hash (`"kind" => "message"`, `"status" => "scheduled"`), and `key:`
+and the template are checked at that time. It returns a `Message`,
+`scheduled?` (0.13.0), with the id it keeps once it goes out, so
+`message_status(id)` and your webhooks follow it like any other. `key:`
 (`external_ref:` when left out) names it: scheduled again with the same key
 while it waits, it is moved or rewritten.
 
@@ -342,7 +343,7 @@ Vatio::Server.schedule_message(to: patient.phone, at: appointment.starts_at - 1.
   template: { name: "session_reminder", language: "es", params: [patient.first_name] },
   key: "appointment-#{appointment.id}-reminder")
 
-Vatio::Server.cancel_event(key: "appointment-#{appointment.id}-reminder")   # the session was cancelled
+Vatio::Server.cancel_message(key: "appointment-#{appointment.id}-reminder")   # the session was cancelled
 ```
 
 **Who it is.** If the person is one of your users, pass `subject:` (and

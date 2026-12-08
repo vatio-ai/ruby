@@ -84,12 +84,11 @@ module Vatio
       # The same message, sent at `at` (a Time, or ISO 8601 with its offset)
       # rather than now, on WhatsApp or in your app. It waits on Vatio, and
       # when it is due goes out as send_message would then: the window, the
-      # template and quiet hours are checked at that time. Returns the
-      # scheduled message as the API shows it on /events (`kind: "message"`,
-      # `status: "scheduled"`); once it goes out, its `message` is the
-      # Message's fields. `key` (external_ref when left out) names it:
-      # scheduled again with the same key while it waits, it is moved or
-      # rewritten; cancel_event(id) or cancel_event(key:) calls it off.
+      # template and quiet hours are checked at that time. Returns a Message,
+      # `scheduled?`, with the id it keeps once it goes out: message_status
+      # reads it, cancel_message calls it off. `key` (external_ref when left
+      # out) names it: scheduled again with the same key while it waits, it
+      # is moved or rewritten; once it went out, that message is answered.
       def schedule_message(to:, at:, channel: nil, text: nil, brief: nil, template: nil, key: nil, external_ref: nil,
                            subject: nil, claims: {}, identity_ttl: IDENTITY_TTL, identity: nil)
         raise ArgumentError, "vatio server: pass subject: or identity:, not both" if subject && identity
@@ -101,11 +100,21 @@ module Vatio
           brief: brief, template: template && normalize_template(template), external_ref: external_ref,
           identity: identity
         }.compact
-        request(:post, "messages", body: body, headers: key ? { "Idempotency-Key" => key } : {}).body
+        response = request(:post, "messages", body: body, headers: key ? { "Idempotency-Key" => key } : {})
+        Message.from(response.body, replayed: response.headers["idempotent-replayed"] == "true")
       end
 
-      # Calls off an event or a scheduled message still waiting, by its id
-      # or its key. Returns it as the API shows it, `cancelled`.
+      # Calls off a scheduled message that has not gone out, by its id or
+      # its key. Returns the Message, `cancelled?`.
+      def cancel_message(id = nil, key: nil)
+        raise ArgumentError, "vatio server: pass the id or key:" if id.nil? && present(key).nil?
+
+        response = id ? request(:delete, "messages/#{escape(id)}") : request(:delete, "messages", query: { key: key })
+        Message.from(response.body)
+      end
+
+      # Calls off an event still waiting, by its id or its key. Returns it as
+      # the API shows it, `cancelled`.
       def cancel_event(id = nil, key: nil)
         raise ArgumentError, "vatio server: pass the id or key:" if id.nil? && present(key).nil?
 
@@ -143,8 +152,9 @@ module Vatio
         Message.from(request(:get, "messages/#{escape(id)}").body)
       end
 
-      # Newest first, up to 50 a page. `status` is queued, sent or failed;
-      # `external_ref` finds the messages for one of your own records.
+      # Newest first, up to 50 a page. `status` is scheduled, queued, sent,
+      # failed, skipped or cancelled; `external_ref` finds the messages for one
+      # of your own records.
       def messages(external_ref: nil, status: nil, limit: nil, before: nil)
         query = { external_ref: external_ref, status: status, limit: limit, before: before }.compact
         MessageList.from(request(:get, "messages", query: query).body)

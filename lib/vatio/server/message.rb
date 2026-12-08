@@ -27,8 +27,9 @@ module Vatio
     #
     #   Vatio::Server::Message.from(event["data"]["message"])
     #
-    # `status` is the message's own state: queued (recorded, not sent yet),
-    # sent, or failed (with `error["code"]`). `content` is what reached the
+    # `status` is the message's own state: scheduled (waiting for `at`),
+    # queued (recorded, not sent yet), sent, failed (with `error["code"]`),
+    # skipped, or cancelled (a scheduled one called off). `content` is what reached the
     # phone -- the agent's words, your text as sent, or the template rendered
     # -- and `chat_message_id` its row in the conversation, once it is sent.
     # `preview` is its first 140 characters, for a push notification. In the
@@ -39,13 +40,13 @@ module Vatio
     # the API's string keys.
     Message = Struct.new(
       :id, :status, :mode, :channel, :environment, :to, :user, :comment_id, :chat_id, :external_ref, :idempotency_key,
-      :brief, :text, :template, :content, :preview, :chat_message_id, :delivery, :error, :sent_at, :replied_at,
+      :brief, :text, :template, :content, :preview, :chat_message_id, :delivery, :error, :at, :sent_at, :replied_at,
       :created_at, :replayed,
       keyword_init: true
     ) do
       def self.from(hash, replayed: false)
         hash = (hash || {}).transform_keys(&:to_s)
-        times = %w[sent_at replied_at created_at].to_h { |key| [ key, Value.time(hash[key]) ] }
+        times = %w[at sent_at replied_at created_at].to_h { |key| [ key, Value.time(hash[key]) ] }
         Value.build(self, hash.merge(times).except("replayed"), replayed: replayed)
       end
 
@@ -53,6 +54,8 @@ module Vatio
       # the first request made, as it stands now, and nothing new was sent.
       def replayed? = replayed == true
 
+      def scheduled? = status == "scheduled"
+      def cancelled? = status == "cancelled"
       def queued? = status == "queued"
       def sent? = status == "sent"
       def failed? = status == "failed"
