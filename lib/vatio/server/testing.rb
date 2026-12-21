@@ -35,7 +35,7 @@ module Vatio
       # are read back out of the identity token, unverified.
       Recorded = Struct.new(
         :id, :to, :text, :template, :external_ref, :idempotency_key, :identity, :subject, :claims, :mode,
-        :channel, :comment_id, :brief,
+        :channel, :brief,
         keyword_init: true
       )
 
@@ -52,9 +52,7 @@ module Vatio
         "idempotency_conflict" => 409, "identity_conflict" => 409, "invalid_key" => 401,
         "workspace_forbidden" => 403, "not_found" => 404, "rate_limited" => 429, "unavailable" => 503,
         "instagram_not_connected" => 409, "unknown_recipient" => 422, "templates_not_supported" => 422,
-        "not_a_test_account" => 422, "comment_not_found" => 404, "comment_reply_expired" => 422,
-        "comment_already_replied" => 409, "comment_recipient_mismatch" => 422, "comments_not_enabled" => 409,
-        "comments_need_live_key" => 409, "job_closed" => 409, "unknown_job" => 404, "result_too_large" => 413
+        "not_a_test_account" => 422, "job_closed" => 409, "unknown_job" => 404, "result_too_large" => 413
       }.freeze
 
       # A job's callback, as the fake received it: `kind` is :progress or
@@ -69,7 +67,7 @@ module Vatio
       NETWORK_FAILURES = %w[timeout network_error].freeze
 
       class << self
-        attr_writer :templates, :window_open, :instagram_comments
+        attr_writer :templates, :window_open
 
         # Swaps the transport for the in-memory one, and fills a key and a
         # workspace if the suite has none, so no test needs a real `vsk_`.
@@ -112,7 +110,6 @@ module Vatio
         def reset!
           @templates = []
           @window_open = true
-          @instagram_comments = []
           fake.reset! if faking?
         end
 
@@ -163,11 +160,6 @@ module Vatio
         def templates = @templates || []
 
         def window_open? = @window_open != false
-
-        # What `Vatio::Server.instagram_comments` answers, and the comments a
-        # `send_message(comment_id:)` can reply to: Hashes as the API sends
-        # them (`id`, `text`, `from`, ...).
-        def instagram_comments = @instagram_comments || []
 
         # A webhook request as Vatio would deliver it, for testing your
         # receiver: post `body` with `headers` to its route.
@@ -253,7 +245,6 @@ module Vatio
           elsif method == "delete" && path.match?(%r{\Aevents(/\d+)?\z}) then cancel_event(path[%r{\d+}], query["key"])
           elsif method == "get" && path == "messages" then list(query)
           elsif method == "get" && path == "templates" then json(200, { templates: Testing.templates.map(&:to_h) })
-          elsif method == "get" && path == "instagram/comments" then comments(query)
           elsif shown && @payloads[shown.to_i] then json(200, @payloads[shown.to_i])
           elsif shown then refusal(404, "not_found", "Resource not found")
           else refusal(404, "not_found", "No such endpoint in Vatio::Server::Testing: #{method.upcase} #{path}")
@@ -352,22 +343,9 @@ module Vatio
           return refusal(422, "invalid_recipient", "to must be a phone number or { user: }.") if params["to"].is_a?(Hash) && !user
 
           to = user || params["to"].to_s
-          comment = nil
-          if params["comment_id"]
-            comment = Testing.instagram_comments.map { |item| item.transform_keys(&:to_s) }
-              .find { |item| item["id"].to_s == params["comment_id"].to_s }
-            return refusal(404, "comment_not_found", "No comment #{params["comment_id"]}.") unless comment
-            if @messages.any? { |message| message.comment_id == params["comment_id"].to_s }
-              return refusal(409, "comment_already_replied", "Comment #{params["comment_id"]} already has its private reply.")
-            end
-
-            to = "@#{comment.dig("from", "username") || comment.dig("from", "id")}"
-          end
-          instagram = params["channel"].to_s == "instagram" || !comment.nil?
+          instagram = params["channel"].to_s == "instagram"
           if user
             return refusal(422, "templates_not_supported", "A user of your app takes no template.") if params["template"]
-          elsif comment
-            return refusal(422, "templates_not_supported", "Instagram has no message templates.") if params["template"]
           elsif instagram
             return refusal(422, "invalid_recipient", "to must be an Instagram @username or id.") unless to.match?(/\A@?[A-Za-z0-9._]{1,32}\z/)
             return refusal(422, "templates_not_supported", "Instagram has no message templates.") if params["template"]
@@ -378,10 +356,10 @@ module Vatio
             return refusal(422, "content_required", "Send `text`, `brief` or a `template`.")
           end
 
-          open = user || comment || Testing.window_open?
+          open = user || Testing.window_open?
           mode = if open && params["text"] then "text"
           elsif open && params["brief"] then "agent"
-          elsif params["template"] && !comment then "template"
+          elsif params["template"] then "template"
           end
           unless mode
             return refusal(422, "outside_window", "The contact has not written in the last 24 hours.",
@@ -400,7 +378,7 @@ module Vatio
           end
           payload = {
             id: id, status: "queued", mode: mode, channel: channel, environment: "live",
-            to: (user || instagram) ? to : "+#{to.gsub(/\D/, "")}", user: user, comment_id: comment && comment["id"].to_s, chat_id: id,
+            to: (user || instagram) ? to : "+#{to.gsub(/\D/, "")}", user: user, chat_id: id,
             external_ref: params["external_ref"], idempotency_key: key,
             brief: params["brief"], text: text, template: template, content: nil, preview: nil, chat_message_id: nil,
             delivery: nil, error: nil, sent_at: nil, replied_at: nil, created_at: Time.now.utc.iso8601
@@ -411,7 +389,7 @@ module Vatio
             id: id, to: params["to"], text: params["text"], brief: params["brief"], template: params["template"],
             external_ref: params["external_ref"], idempotency_key: key, identity: params["identity"],
             subject: claims["sub"], claims: claims.reject { |name, _| Identity::REGISTERED_CLAIMS.include?(name) },
-            mode: mode, channel: channel, comment_id: comment && comment["id"].to_s
+            mode: mode, channel: channel
           ).freeze
           json(202, payload)
         end
@@ -447,15 +425,6 @@ module Vatio
         end
 
         def finished_status(body) = body["result"] == "error" ? "failed" : "completed"
-
-        def comments(query)
-          items = Testing.instagram_comments.map { |item| JSON.parse(JSON.generate(item)) }
-          if query["replyable"] == "true"
-            replied = @messages.filter_map(&:comment_id)
-            items = items.reject { |item| replied.include?(item["id"].to_s) }
-          end
-          json(200, { comments: items.first((query["limit"] || 50).to_i.clamp(1, 50)), next_before: nil })
-        end
 
         def list(query)
           items = @payloads.values.reverse
