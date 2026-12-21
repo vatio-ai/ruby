@@ -33,6 +33,10 @@ module Vatio
       # channel:  "whatsapp" (the default), "instagram", or "app" (implied by
       #           `to: { user: }`). An Instagram DM only reaches someone who
       #           wrote in the last 24 hours, and takes no template.
+      # comment_id: an Instagram comment on your posts (an `instagram.comment`
+      #           webhook, or `instagram_comments`): a private reply, the one
+      #           DM Instagram lets you send whoever wrote it, within 7 days.
+      #           Needs no `to` or `channel`.
       # text:     your own words, sent as is.
       # brief:    what to tell them, for the agent to write the message from,
       #           in their language and with its tools. Inside the 24-hour
@@ -56,7 +60,7 @@ module Vatio
       # now + identity_ttl), so a private tool can run when they answer. The
       # exp has to cover how long they may take to: past it, they are
       # answered as a stranger. Or pass a token you signed as `identity:`.
-      def send_message(to: nil, channel: nil, text: nil, brief: nil, template: nil, external_ref: nil,
+      def send_message(to: nil, channel: nil, comment_id: nil, text: nil, brief: nil, template: nil, external_ref: nil,
                        idempotency_key: nil, subject: nil, claims: {}, identity_ttl: IDENTITY_TTL, identity: nil)
         raise ArgumentError, "vatio server: pass subject: or identity:, not both" if subject && identity
 
@@ -65,6 +69,7 @@ module Vatio
         body = {
           to: recipient(to),
           channel: channel&.to_s,
+          comment_id: comment_id&.to_s,
           text: text,
           brief: brief,
           template: template && normalize_template(template),
@@ -153,6 +158,13 @@ module Vatio
       def messages(external_ref: nil, status: nil, limit: nil, before: nil)
         query = { external_ref: external_ref, status: status, limit: limit, before: before }.compact
         MessageList.from(request(:get, "messages", query: query).body)
+      end
+
+      # Comments on your Instagram posts, newest first, up to 50 a page.
+      # `replyable: true` keeps the ones still waiting for a private reply.
+      def instagram_comments(replyable: nil, media_id: nil, limit: nil, before: nil)
+        query = { replyable: replyable, media_id: media_id, limit: limit, before: before }.compact
+        InstagramCommentList.from(request(:get, "instagram/comments", query: query).body)
       end
 
       def templates
